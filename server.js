@@ -5,7 +5,11 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.join(__dirname, 'data');
+// Serverless bundles are mounted read-only at /var/task. Keep their temporary
+// database under /tmp, while allowing persistent hosts to set DATA_DIR.
+const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL
+  ? path.join(process.env.TMPDIR || '/tmp', 'mediconnect')
+  : path.join(__dirname, 'data'));
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'mediconnect.sqlite'));
 db.exec(`PRAGMA foreign_keys=ON;
