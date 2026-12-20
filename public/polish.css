@@ -13,22 +13,145 @@ button:disabled {
   min-height: 42px;
 }
 
-.storage-note {
-  padding: 10px 18px;
+.demo-note {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 9px 16px;
   background: #fff5d9;
   color: #5d4a19;
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.4;
   text-align: center;
 }
 
+.demo-reset {
+  flex: 0 0 auto;
+  border: 1px solid #d8c88e;
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: #fffdf6;
+  color: #5d4a19;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.demo-info {
+  margin: 14px 0;
+  padding: 13px 15px;
+  border: 1px solid #cfece9;
+  border-radius: 12px;
+  background: #f0fbf9;
+  color: #42636a;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.demo-accounts {
+  margin-top: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f9fcfd;
+}
+
+.demo-accounts summary {
+  padding: 13px 15px;
+  color: var(--teal);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.demo-account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.demo-account > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.demo-account span,
+.demo-account code {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.demo-account .btn {
+  flex: 0 0 auto;
+}
+
+.doc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.doctor-detail {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 18px 0;
+}
+
+.doctor-detail img {
+  flex: 0 0 auto;
+  border-radius: 20px;
+  object-fit: cover;
+}
+
+.doctor-detail h2 {
+  margin: 0 0 5px;
+  font: 800 20px Manrope;
+}
+
+.doctor-detail p {
+  margin: 5px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 @media (max-width: 680px) {
+  .demo-note {
+    align-items: flex-start;
+    justify-content: space-between;
+    text-align: left;
+  }
+
   .navlinks .btn.light {
     display: none;
   }
 
   .dashboard .actions {
     flex-wrap: wrap;
+  }
+
+  @media (max-width: 420px) {
+    .demo-note {
+      gap: 8px;
+      font-size: 11px;
+    }
+
+    .demo-reset {
+      padding: 6px 7px;
+      font-size: 11px;
+    }
+
+    .demo-account {
+      align-items: flex-start;
+      flex-direction: column;
+    }
   }
 
   .dashboard .actions > * {

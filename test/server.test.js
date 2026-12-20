@@ -77,6 +77,16 @@ test('Vercel serves the homepage through the public static entry point',()=>{
   assert.deepEqual(vercelConfig.rewrites[0],{source:'/',destination:'/index.html'});
 });
 
+test('Vercel serves public and role dashboard paths through the SPA entry point',()=>{
+  const sources=vercelConfig.rewrites.map(route=>route.source);
+  assert.equal(new Set(sources).size,sources.length,'Vercel rewrite sources should be unique');
+  const rewrites=new Map(vercelConfig.rewrites.map(route=>[route.source,route.destination]));
+  for(const path of ['/login','/register','/about','/doctors','/patient','/patient/:path*','/doctor','/doctor/:path*','/admin','/admin/:path*']) {
+    assert.equal(rewrites.get(path),'/index.html',`${path} should resolve to the frontend`);
+  }
+  assert.equal(rewrites.get('/api/:path*'),'/api/index?path=:path*');
+});
+
 test('non-API paths never receive an authentication error from the API handler',async()=>{
   const result=await request('GET','/');
   assert.equal(result.status,404);

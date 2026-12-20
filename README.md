@@ -1,68 +1,89 @@
 # MediConnect
 
-MediConnect is a healthcare appointment demonstration app with patient, doctor and administrator accounts. It uses a browser-native HTML/CSS/JavaScript frontend, a Node.js HTTP API, and SQLite for its database. Passwords are hashed with Node.js `scrypt`; local sessions are stored in SQLite and sent in HttpOnly cookies.
+MediConnect is a healthcare appointment-management demonstration with patient, doctor, and administrator workspaces. Its existing HTML/CSS/JavaScript interface now defaults to a self-contained frontend demo so the public website can be explored without a database or API session.
 
 ## Technologies
 
-- Node.js 22.x (uses the built-in `node:sqlite` module)
-- SQLite for local persistent storage
-- HTML, CSS and browser-native JavaScript
-- Vercel for the hosted demonstration
+- HTML, CSS, browser-native JavaScript
+- `localStorage` for browser-local demo sessions and interactions
+- Node.js 22.x, built-in `node:sqlite`, and the existing API for local backend development
+- Vercel static assets and serverless API routes
 
 No external database service is required.
 
-## Install and run locally
+## Frontend demo
 
-Install Node.js 22.x, then from the repository root run:
+The interface loads `public/demo.js` before `public/app.js`. In demo mode, the UI calls that local data adapter instead of `/api/*`; it does not depend on SQLite, `SESSION_SECRET`, or the Vercel function. Synthetic sample records are labeled in the interface. Login sessions, bookings, status changes, and added demo doctor profiles are stored in the current browser and survive refresh when browser storage is available.
+
+Use the **Reset demo data** control in the banner to restore the initial sample records. Demo registration is intentionally not enabled; the page explains this and links to the demo sign-in options. Demo login and role checks are frontend-only and are **not secure authentication**. All sample people and records are fictional. Do not enter real personal or medical information.
+
+| Demo role | Email | Password |
+| --- | --- | --- |
+| Patient | `patient@mediconnect.test` | `PatientDemo123!` |
+| Doctor | `doctor@mediconnect.test` | `DoctorDemo123!` |
+| Specialist doctor | `specialist@mediconnect.test` | `SpecialistDemo123!` |
+| Administrator | `admin@mediconnect.test` | `AdminDemo123!` |
+
+The sign-in page also has one-click demo sign-in buttons.
+
+## Features
+
+- Public home page, doctor profiles, login, and registration information pages
+- Patient doctor search/details, appointment booking/cancellation, and history
+- Doctor dashboard, assigned appointments, completion/status updates, and rescheduling
+- Administrator overview, fictional patient list, doctor profiles, appointments, and reports
+- Route-aware dashboards at `/patient/dashboard`, `/doctor/dashboard`, and `/admin/dashboard`
+- Browser-local changes and resettable sample data
+
+## Run locally
+
+Install Node.js 22.13 or newer, but below Node.js 25. Open PowerShell in the repository root, then install and build:
 
 ```powershell
 npm.cmd ci
 npm.cmd run build
+```
+
+Start the application:
+
+```powershell
 npm.cmd start
 ```
 
-Open `http://localhost:3000`. The SQLite database is created automatically at `data/mediconnect.sqlite`; tables and sample records are initialized on first start. The database and sessions persist when the local server restarts. No `.env` file or database setup is required.
+Keep that terminal open while using the app, then visit `http://localhost:3000`. Press `Ctrl+C` in the server terminal to stop it. The website opens in frontend demo mode and does not call the local API. The SQLite backend remains available separately for local API development; it initializes automatically at `data/mediconnect.sqlite` and persists across local server restarts. No `.env` file or external database setup is needed for the frontend demo.
 
-Run the API tests with:
+If port 3000 is already in use, the existing MediConnect server may already be running; try opening `http://localhost:3000` before starting another copy. To run a second instance on a different port, set `PORT` in the same PowerShell window before starting:
+
+```powershell
+$env:PORT = '3001'
+npm.cmd start
+```
+
+Then visit `http://localhost:3001`. To clear the override later, run `Remove-Item Env:PORT`.
+
+Run all tests with:
 
 ```powershell
 npm.cmd test
 ```
 
-### Demonstration accounts
-
-| Role | Email | Password |
-| --- | --- | --- |
-| Administrator | `admin@mediconnect.test` | `AdminDemo123!` |
-| Doctor | `doctor@mediconnect.test` | `DoctorDemo123!` |
-| Doctor (specialist) | `specialist@mediconnect.test` | `SpecialistDemo123!` |
-| Patient | `patient@mediconnect.test` | `PatientDemo123!` |
-
-These are synthetic demonstration accounts, not real user credentials. Seed initialization is idempotent and does not replace existing accounts with matching emails. Do not use the demo application to store real patient information.
-
 ## Deploy to Vercel
 
-1. Import the repository into Vercel and select Node.js 22.x.
-2. Leave the install command as `npm install`/`npm ci`; set the build command to `npm run build` if Vercel does not detect it automatically.
-3. Add a Vercel environment variable named `SESSION_SECRET` for Production and Preview. Generate a strong value locally with:
+1. Import this repository and set its **Root Directory** to the repository root (the directory containing `package.json`, `vercel.json`, and `public/`).
+2. Use a supported Node.js version (22.13 through 24.x), install with `npm install` or `npm ci`, and build with `npm run build`.
+3. Deploy. The existing Vercel configuration serves `public/index.html` for the home, auth, public information, and role dashboard paths. `/api/*` remains a separate backend route.
+4. No `SESSION_SECRET`, SQLite file, database URL, or other environment variable is required to open and use the frontend demo. The demo UI makes no API requests.
+5. After deployment, open `/`, `/login`, `/register`, and a role dashboard path directly, then refresh. Use the demo credentials above.
 
-   ```powershell
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
-   ```
+The backend API remains in the project for development and is distinct from this frontend demonstration. Hosted backend data is not persistent because Vercel does not provide durable function filesystem storage. Do not use the hosted API for real healthcare records.
 
-   Use the same secret across all Vercel instances for a deployment. Never commit it. The API reads and validates the runtime `SESSION_SECRET` when hosted authentication is used; missing or short values return a safe diagnostic naming the Vercel environment and byte count, never the secret itself.
-4. No database URL or external database credentials are required. Deploy the project; `api/index.js` handles the API and `vercel.json` routes `/api/*` to it.
-5. After deployment, check `<your-deployment-url>/api/health`. Its `storage` value should be `temporary-per-instance`.
+## Limitations
 
-Vercel's filesystem is not persistent. In hosted mode the application uses a SQLite file in the function's temporary directory for demo data, while login sessions use a signed, stateless cookie so they remain verifiable across function instances. Hosted cookies are HttpOnly, Secure, SameSite=Lax, and expire after eight hours. Logout clears the browser's cookie; without shared persistent storage, a copied token cannot be revoked server-side before expiry. Hosted registration is disabled because a newly-created account would not reliably exist on another function instance. Use the preloaded demo accounts instead. Other hosted changes can disappear on cold starts and are not shared reliably between instances. The hosted version is suitable only as an internship demonstration, not production healthcare use. The application displays a notice in hosted mode; do not enter sensitive personal or medical details.
-
-## Known limitations
-
-- Local data is persistent in `data/mediconnect.sqlite`; back up that file if you need to preserve local records.
-- Hosted Vercel data is temporary, instance-local and may reset. A successful hosted build does not make the database persistent.
-- Hosted sign-in requires `SESSION_SECRET`; registration is unavailable there. Sessions are short-lived and signed rather than stored server-side.
-- The hosted site has not been validated from this repository; verify it using the deployment URL after deploying.
-- Do not use this demonstration app for real patient data or production healthcare workflows.
+- Demo data and sign-in are local to one browser profile. They do not sync across visitors or devices and can be changed by the browser user.
+- Demo registration does not create an account. Use the listed sample accounts.
+- Browser storage restrictions may prevent changes from surviving a tab close; the demo banner reports when storage is unavailable.
+- Frontend demo authentication is for presentation only. The existing backend has separate authentication and authorization; this demo UI does not call it.
+- The hosted website must be redeployed from this source before the changes are available at its public URL.
 
 ## Vercel npm cache warning
 

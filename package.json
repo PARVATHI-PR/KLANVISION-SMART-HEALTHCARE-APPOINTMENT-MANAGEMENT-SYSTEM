@@ -4,13 +4,13 @@
   "private": true,
   "description": "MediConnect healthcare appointment management",
   "scripts": {
-    "build": "node --check server.js && node --check database.js && node --check api/index.js && node --check public/app.js",
+    "build": "node --check server.js && node --check database.js && node --check api/index.js && node --check public/demo.js && node --check public/app.js",
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
     "smoke:deployed": "node scripts/smoke-deployed.js"
   },
   "engines": {
-    "node": "22.x"
+    "node": ">=22.13.0 <25.0.0"
   }
 }

@@ -6,6 +6,46 @@
       "destination": "/index.html"
     },
     {
+      "source": "/login",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/register",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/about",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/doctors",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/patient",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/patient/:path*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/doctor",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/doctor/:path*",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin/:path*",
+      "destination": "/index.html"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/index?path=:path*"
     }
