@@ -13,9 +13,26 @@ button:disabled {
   min-height: 42px;
 }
 
+.storage-note {
+  padding: 10px 18px;
+  background: #fff5d9;
+  color: #5d4a19;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
+}
+
 @media (max-width: 680px) {
   .navlinks .btn.light {
     display: none;
+  }
+
+  .dashboard .actions {
+    flex-wrap: wrap;
+  }
+
+  .dashboard .actions > * {
+    flex: 1 1 100%;
   }
 }
 

@@ -4,7 +4,22 @@ const photoSet=(i,widths)=>widths.map(width=>`${img(photos[i%photos.length],widt
 const photos=['photo-1559839734-2b71ea197ec2','photo-1612349317150-e413f6a5b16d','photo-1594824476967-48c8b964273f','photo-1622253692010-333f2da6031d'];
 let user=null, doctors=[], currentPage='overview', adminTab='overview', bookDoctor=null, selectedSlot='', selectedDate='';
 const app=$('#app');
-async function api(path,opts={}){const r=await fetch('/api'+path,{credentials:'same-origin',headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts});let j={};try{j=await r.json()}catch{}if(!r.ok)throw Error(j.error||'Something went wrong.');return j}
+function showStorageNotice(response){
+  if(response.headers.get('X-Storage-Mode')!=='temporary-demo'||$('#storage-note'))return;
+  const notice=document.createElement('aside');
+  notice.id='storage-note';
+  notice.className='storage-note';
+  notice.setAttribute('role','status');
+  notice.textContent='Hosted demo: sample data and changes are temporary and may reset. Do not enter sensitive personal or medical information.';
+  document.body.prepend(notice);
+}
+async function api(path,opts={}){
+  const response=await fetch('/api'+path,{credentials:'same-origin',headers:{'Content-Type':'application/json',...(opts.headers||{})},...opts});
+  showStorageNotice(response);
+  let result={};try{result=await response.json()}catch{}
+  if(!response.ok)throw Error(result.error||'Something went wrong.');
+  return result;
+}
 function toast(s){const t=$('#toast');t.textContent=s;t.classList.add('show');clearTimeout(window.toastTimer);window.toastTimer=setTimeout(()=>t.classList.remove('show'),2700)}
 function icon(name){return ({home:'⌂',search:'⌕',calendar:'▣',history:'◷',user:'◉',settings:'⚙',logout:'↪',users:'♧',stethoscope:'✚',chart:'▥',bell:'♧',heart:'♡'})[name]||'•'}
 function brand(){return `<a class="brand" href="#"><span class="brandmark">✚</span>Medi<b>Connect</b></a>`}

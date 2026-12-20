@@ -13,6 +13,9 @@ const mime = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf
 function hash(password, salt = crypto.randomBytes(16).toString('hex')) {
   return `${salt}:${crypto.scryptSync(password, salt, 64).toString('hex')}`;
 }
+function isUniqueConstraint(error) {
+  return error?.code === 'ERR_SQLITE_ERROR' && [1555,2067].includes(error.errcode);
+}
 function send(res, status, data, headers = {}) {
   res.writeHead(status, {
     'Content-Type':'application/json; charset=utf-8',
@@ -20,6 +23,7 @@ function send(res, status, data, headers = {}) {
     'X-Content-Type-Options':'nosniff',
     'Referrer-Policy':'strict-origin-when-cross-origin',
     'X-Frame-Options':'DENY',
+    'X-Storage-Mode':db.isEphemeral?'temporary-demo':'local-persistent',
     ...headers
   });
   res.end(JSON.stringify(data));
@@ -71,6 +75,14 @@ async function api(req, res, url) {
   const { method } = req, p = url.pathname;
   let b;
   if (method === 'POST' || method === 'PATCH') b = await body(req);
+  if (method === 'GET' && p === '/api/health') {
+    const result = await db.get('SELECT 1 AS ok');
+    return send(res,200,{
+      ok:result?.ok===1,
+      database:'connected',
+      storage:db.isEphemeral?'temporary-per-instance':'local-persistent'
+    });
+  }
   if (method === 'GET' && p === '/api/doctors') return send(res,200,{doctors:await doctorRows()});
 
   if (method === 'POST' && p === '/api/register') {
@@ -84,7 +96,7 @@ async function api(req, res, url) {
       const token = crypto.randomBytes(32).toString('hex');
       await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,created.id,Date.now()+30*86400000);
       return send(res,201,{user:safe(created)},{'Set-Cookie':sessionCookie(token)});
-    } catch (error) { return send(res,409,{error:error.code==='23505'?'An account with this email already exists.':'Could not create account.'}); }
+    } catch (error) { return send(res,409,{error:isUniqueConstraint(error)?'An account with this email already exists.':'Could not create account.'}); }
   }
   if (method === 'POST' && p === '/api/login') {
     if (!b?.email || !b?.password) return send(res,400,{error:'Enter your email and password.'});
@@ -122,7 +134,7 @@ async function api(req, res, url) {
           return created;
         });
         return send(res,201,{user:{id:user.id,name:user.name,email:user.email,phone:user.phone,username:user.username,role:user.role,active:user.active,created_at:user.created_at}});
-      } catch (error) { return send(res,409,{error:error.code==='23505'?'That email or username is already in use.':'Could not create the account.'}); }
+      } catch (error) { return send(res,409,{error:isUniqueConstraint(error)?'That email or username is already in use.':'Could not create the account.'}); }
     }
     const match=p.match(/^\/api\/admin\/users\/(\d+)(?:\/(status))?$/);
     if (match) {
@@ -145,7 +157,7 @@ async function api(req, res, url) {
             return tx.get('SELECT id,name,email,phone,username,role,active,created_at FROM users WHERE id=?',id);
           });
           return send(res,200,{user});
-        } catch(error) { return send(res,409,{error:error.code==='23505'?'That email or username is already in use.':'Could not update this account.'}); }
+        } catch(error) { return send(res,409,{error:isUniqueConstraint(error)?'That email or username is already in use.':'Could not update this account.'}); }
       }
       if (method==='DELETE' && !match[2]) {
         if (id===current.id || target.role==='admin') return send(res,403,{error:'Administrator accounts are protected from deletion.'});
@@ -193,7 +205,7 @@ async function api(req, res, url) {
       return send(res,201,{appointmentId:appointment.id});
     } catch(error) {
       if(error.status)return send(res,error.status,{error:error.message});
-      if(error.code==='23505')return send(res,409,{error:'This slot was just booked. Choose another time.'});
+      if(isUniqueConstraint(error))return send(res,409,{error:'This slot was just booked. Choose another time.'});
       console.error('Appointment booking failed:',error);
       return send(res,500,{error:'Could not book this appointment.'});
     }
@@ -221,7 +233,7 @@ async function api(req, res, url) {
       return send(res,200,{ok:true});
     } catch(error) {
       if(error.status)return send(res,error.status,{error:error.message});
-      if(error.code==='23505')return send(res,409,{error:'This slot is already booked. Choose another time.'});
+      if(isUniqueConstraint(error))return send(res,409,{error:'This slot is already booked. Choose another time.'});
       console.error('Appointment rescheduling failed:',error);
       return send(res,500,{error:'Could not reschedule this appointment.'});
     }
@@ -243,7 +255,7 @@ async function api(req, res, url) {
     if(!name||name.length>120||!validEmail(email)||!validPhone(phone)||!specialization||!qualification||!Number.isInteger(+b?.experience)||+b?.experience<0||!Number.isInteger(+b?.fee)||+b?.fee<0||password.length<10)return send(res,400,{error:'Enter valid doctor details and a password of at least 10 characters.'});
     try { await db.transaction(async tx=>{const created=await tx.get("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'doctor') RETURNING id",name,email,phone,hash(password));await tx.run('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio,days,slots) VALUES(?,?,?,?,?,?,?,?)',created.id,specialization,qualification,+b.experience,+b.fee,String(b.bio||'').trim(),b.days||'Mon,Tue,Wed,Thu,Fri',b.slots||'09:00,10:00,11:00,14:00');});return send(res,201,{ok:true}); }
     catch(error) {
-      if(error.code==='23505')return send(res,409,{error:'Could not add doctor. That email is already in use.'});
+      if(isUniqueConstraint(error))return send(res,409,{error:'Could not add doctor. That email is already in use.'});
       console.error('Doctor creation failed:',error);
       return send(res,500,{error:'Could not add doctor.'});
     }
@@ -253,7 +265,10 @@ async function api(req, res, url) {
 }
 
 let schemaPromise;
-function ensureSchema(){if(!schemaPromise)schemaPromise=db.ensureSchema();return schemaPromise;}
+function ensureSchema(){
+  if(!schemaPromise)schemaPromise=db.ensureSchema().catch(error=>{schemaPromise=null;throw error;});
+  return schemaPromise;
+}
 
 async function apiHandler(req,res){
   const url=new URL(req.url,'http://localhost');
@@ -276,7 +291,7 @@ const server=http.createServer(async(req,res)=>{
 });
 
 if(require.main===module){
-  ensureSchema().then(()=>server.listen(PORT,'0.0.0.0',()=>console.log(`MediConnect connected to PostgreSQL and listening on ${PORT}`)))
+  ensureSchema().then(()=>server.listen(PORT,'0.0.0.0',()=>console.log(`MediConnect connected to ${db.isEphemeral?'temporary demo':'local persistent'} SQLite and listening on ${PORT}`)))
     .catch(error=>{console.error('Database initialization failed:',error);process.exitCode=1;});
 }
 

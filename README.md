@@ -1,46 +1,61 @@
 # MediConnect
 
-A responsive healthcare appointment app built with Node.js and browser-native HTML, CSS and JavaScript. The backend stores application data and cookie sessions in Supabase PostgreSQL. Node.js 22 or later is required.
+MediConnect is a healthcare appointment demonstration app with patient, doctor and administrator accounts. It uses a browser-native HTML/CSS/JavaScript frontend, a Node.js HTTP API, and SQLite for its database. Passwords are hashed with Node.js `scrypt`; sessions are stored in the database and sent in HttpOnly cookies.
 
-## Supabase setup
+## Technologies
 
-1. Create or select a Supabase project and open **Project Settings → Database → Connection string**.
-2. Use the **Transaction pooler** URI (port `6543`) for Vercel. Keep the database password private.
-3. In Vercel, open **Project → Settings → Environment Variables** and set `DATABASE_URL` to that URI for Production (and Preview if needed). Set `PG_POOL_MAX=1` if you want to pin the serverless pool size; one is the default.
-4. Redeploy after adding or changing environment variables.
+- Node.js 22.x (uses the built-in `node:sqlite` module)
+- SQLite for local persistent storage
+- HTML, CSS and browser-native JavaScript
+- Vercel for the hosted demonstration
 
-The app initializes its schema at startup. Database credentials are server-only and must never use a `NEXT_PUBLIC_` or other client-exposed variable name. Do not commit `.env` files.
+No external database service is required.
 
-## Migrate existing SQLite data
+## Install and run locally
 
-The migration imports the local SQLite file at `data/mediconnect.sqlite` (or the file named by `SQLITE_PATH`). It preserves user, patient, doctor, appointment, history and session records, including IDs and password hashes. The source file is read-only and remains unchanged. The import refuses to run if any destination table already contains rows.
-
-Copy `.env.example` to `.env`, put a Supabase **Session pooler** URI (port `5432`) or a direct PostgreSQL URI in `DATABASE_URL`, then run:
+Install Node.js 22.x, then from the repository root run:
 
 ```powershell
-npm.cmd run migrate:sqlite
-```
-
-The local `.env` file is ignored by git. Never paste credentials into source files or commit history.
-
-The migration prints row counts for each imported table. Review those counts before switching the Vercel deployment. Existing valid session tokens are imported too, so active users can keep their session until its existing expiry. If the old serverless SQLite instance is no longer accessible, export its data before it is discarded; separate Vercel `/tmp` instances cannot be recovered through this workspace.
-
-## Run locally
-
-Set `DATABASE_URL` to the Supabase transaction pooler URI in the local ignored `.env` file and start the app:
-
-```powershell
+npm.cmd ci
+npm.cmd run build
 npm.cmd start
 ```
 
-Open `http://localhost:3000`. The server does not create demo users in PostgreSQL; migrate your existing database or create an initial administrator directly through a controlled database bootstrap process before launch.
+Open `http://localhost:3000`. The SQLite database is created automatically at `data/mediconnect.sqlite`; tables and sample records are initialized on first start. The database and sessions persist when the local server restarts. No `.env` file or database setup is required.
 
-Run the focused API behavior tests with `npm.cmd test`.
+Run the API tests with:
 
-## Deployment and persistence
+```powershell
+npm.cmd test
+```
 
-Vercel reads the server-only `DATABASE_URL` and uses the shared PostgreSQL database for every serverless instance. Sessions are stored in the `sessions` table, so authentication survives cold starts and instance changes. Local SQLite is used only as the migration source; application API requests do not read it.
+### Demonstration accounts
 
-The `api/index.js` function entry point forwards API requests to the existing server handler, and `vercel.json` rewrites `/api/*` requests through that shared function. Vercel serves the static files in `public/`; application data continues to use Supabase PostgreSQL rather than an instance-local filesystem.
+| Role | Email | Password |
+| --- | --- | --- |
+| Administrator | `admin@mediconnect.test` | `AdminDemo123!` |
+| Doctor | `doctor@mediconnect.test` | `DoctorDemo123!` |
+| Doctor (specialist) | `specialist@mediconnect.test` | `SpecialistDemo123!` |
+| Patient | `patient@mediconnect.test` | `PatientDemo123!` |
 
-There is no `cache-dir` setting in this repository's npm or Vercel configuration. If a deployment still reports `npm warn Unknown env config "cache-dir"`, remove the unsupported `npm_config_cache_dir` / `NPM_CONFIG_CACHE_DIR` variable from the Vercel project's environment settings. npm's supported cache setting is `cache` (or `npm_config_cache`), not `cache-dir`.
+These are synthetic demonstration accounts, not real user credentials. Seed initialization is idempotent and does not replace existing accounts with matching emails. Do not use the demo application to store real patient information.
+
+## Deploy to Vercel
+
+1. Import the repository into Vercel and select Node.js 22.x.
+2. Leave the install command as `npm install`/`npm ci`; set the build command to `npm run build` if Vercel does not detect it automatically.
+3. No database environment variables are needed. Deploy the project; `api/index.js` handles the API and `vercel.json` routes `/api/*` to it.
+4. After deployment, check `<your-deployment-url>/api/health`. Its `storage` value should be `temporary-per-instance`.
+
+Vercel's filesystem is not persistent. In hosted mode the application uses a SQLite file in the function's temporary directory. The preloaded demo data and interactions can work for a warm function instance, but records and sessions can disappear on a cold start and are not shared reliably between instances. The hosted version is suitable only as an internship demonstration, not production healthcare use. The application displays a notice in hosted mode; do not enter sensitive personal or medical details. Reliable hosted persistence would require a persistent external database, which this project intentionally does not configure.
+
+## Known limitations
+
+- Local data is persistent in `data/mediconnect.sqlite`; back up that file if you need to preserve local records.
+- Hosted Vercel data is temporary, instance-local and may reset. A successful hosted build does not make the database persistent.
+- The hosted site has not been validated from this repository; verify it using the deployment URL after deploying.
+- Do not use this demonstration app for real patient data or production healthcare workflows.
+
+## Vercel npm cache warning
+
+There is no `cache-dir` setting in this repository's npm configuration. If Vercel reports `npm warn Unknown env config "cache-dir"`, remove `npm_config_cache_dir` or `NPM_CONFIG_CACHE_DIR` manually in **Vercel > Project Settings > Environment Variables**, then redeploy. If a custom npm cache path is genuinely required, the supported variable is `npm_config_cache`.

@@ -11,6 +11,7 @@ const database = {
   ensureSchema: async () => {},
   get: async (sql, tokenOrId) => {
     queries.push(sql);
+    if (sql === 'SELECT 1 AS ok') return {ok:1};
     if (sql.includes('FROM sessions s JOIN users')) return currentUser && tokenOrId === 'test-token' ? { ...currentUser, token:tokenOrId } : null;
     if (sql === 'SELECT * FROM appointments WHERE id=?') return appointment;
     if (sql === 'SELECT * FROM doctors WHERE user_id=?') return doctor;
@@ -69,6 +70,24 @@ test('Vercel rewrite router forwards the original API path',async()=>{
   const result=await request('GET','/api/index?path=doctors',{entry:vercelHandler});
   assert.equal(result.status,200);
   assert.equal(result.body.doctors[0].name,'Doctor Example');
+});
+
+test('database health endpoint reports connectivity without authentication',async()=>{
+  const result=await request('GET','/api/health');
+  assert.equal(result.status,200);
+  assert.deepEqual(result.body,{ok:true,database:'connected',storage:'local-persistent'});
+});
+
+test('hosted health endpoint labels storage as temporary',async()=>{
+  database.isEphemeral=true;
+  try {
+    const result=await request('GET','/api/health');
+    assert.equal(result.status,200);
+    assert.equal(result.headers['X-Storage-Mode'],'temporary-demo');
+    assert.deepEqual(result.body,{ok:true,database:'connected',storage:'temporary-per-instance'});
+  } finally {
+    database.isEphemeral=false;
+  }
 });
 
 test('protected appointment endpoint rejects requests without a session',async()=>{
