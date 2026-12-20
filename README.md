@@ -35,6 +35,12 @@ npm.cmd start
 
 Open `http://localhost:3000`. The server does not create demo users in PostgreSQL; migrate your existing database or create an initial administrator directly through a controlled database bootstrap process before launch.
 
+Run the focused API behavior tests with `npm.cmd test`.
+
 ## Deployment and persistence
 
 Vercel reads the server-only `DATABASE_URL` and uses the shared PostgreSQL database for every serverless instance. Sessions are stored in the `sessions` table, so authentication survives cold starts and instance changes. Local SQLite is used only as the migration source; application API requests do not read it.
+
+The `api/index.js` function entry point forwards API requests to the existing server handler, and `vercel.json` rewrites `/api/*` requests through that shared function. Vercel serves the static files in `public/`; application data continues to use Supabase PostgreSQL rather than an instance-local filesystem.
+
+There is no `cache-dir` setting in this repository's npm or Vercel configuration. If a deployment still reports `npm warn Unknown env config "cache-dir"`, remove the unsupported `npm_config_cache_dir` / `NPM_CONFIG_CACHE_DIR` variable from the Vercel project's environment settings. npm's supported cache setting is `cache` (or `npm_config_cache`), not `cache-dir`.

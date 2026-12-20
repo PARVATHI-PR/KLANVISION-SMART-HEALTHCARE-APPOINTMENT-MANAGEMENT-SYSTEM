@@ -1,0 +1,26 @@
+:focus-visible {
+  outline: 3px solid #087f83;
+  outline-offset: 3px;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: .62;
+  transform: none;
+}
+
+.slot {
+  min-height: 42px;
+}
+
+@media (max-width: 680px) {
+  .navlinks .btn.light {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .formrow {
+    grid-template-columns: 1fr;
+  }
+}

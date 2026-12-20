@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
     "dev": "node --env-file-if-exists=.env --watch server.js",
+    "test": "node --test",
     "migrate:sqlite": "node --env-file-if-exists=.env scripts/migrate-sqlite-to-supabase.js",
     "smoke:deployed": "node scripts/smoke-deployed.js"
   },
