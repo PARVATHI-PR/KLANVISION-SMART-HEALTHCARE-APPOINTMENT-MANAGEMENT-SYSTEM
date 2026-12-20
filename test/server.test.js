@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vercelConfig = require('../vercel.json');
 
 let currentUser = null;
 let appointment = null;
@@ -70,6 +71,16 @@ test('Vercel rewrite router forwards the original API path',async()=>{
   const result=await request('GET','/api/index?path=doctors',{entry:vercelHandler});
   assert.equal(result.status,200);
   assert.equal(result.body.doctors[0].name,'Doctor Example');
+});
+
+test('Vercel serves the homepage through the public static entry point',()=>{
+  assert.deepEqual(vercelConfig.rewrites[0],{source:'/',destination:'/index.html'});
+});
+
+test('non-API paths never receive an authentication error from the API handler',async()=>{
+  const result=await request('GET','/');
+  assert.equal(result.status,404);
+  assert.deepEqual(result.body,{error:'Not found.'});
 });
 
 test('database health endpoint reports connectivity without authentication',async()=>{

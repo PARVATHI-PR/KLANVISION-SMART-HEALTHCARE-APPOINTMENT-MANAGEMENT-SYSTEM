@@ -1,6 +1,6 @@
 # MediConnect
 
-MediConnect is a healthcare appointment demonstration app with patient, doctor and administrator accounts. It uses a browser-native HTML/CSS/JavaScript frontend, a Node.js HTTP API, and SQLite for its database. Passwords are hashed with Node.js `scrypt`; sessions are stored in the database and sent in HttpOnly cookies.
+MediConnect is a healthcare appointment demonstration app with patient, doctor and administrator accounts. It uses a browser-native HTML/CSS/JavaScript frontend, a Node.js HTTP API, and SQLite for its database. Passwords are hashed with Node.js `scrypt`; local sessions are stored in SQLite and sent in HttpOnly cookies.
 
 ## Technologies
 
@@ -44,15 +44,23 @@ These are synthetic demonstration accounts, not real user credentials. Seed init
 
 1. Import the repository into Vercel and select Node.js 22.x.
 2. Leave the install command as `npm install`/`npm ci`; set the build command to `npm run build` if Vercel does not detect it automatically.
-3. No database environment variables are needed. Deploy the project; `api/index.js` handles the API and `vercel.json` routes `/api/*` to it.
-4. After deployment, check `<your-deployment-url>/api/health`. Its `storage` value should be `temporary-per-instance`.
+3. Add a Vercel environment variable named `SESSION_SECRET` for Production and Preview. Generate a strong value locally with:
 
-Vercel's filesystem is not persistent. In hosted mode the application uses a SQLite file in the function's temporary directory. The preloaded demo data and interactions can work for a warm function instance, but records and sessions can disappear on a cold start and are not shared reliably between instances. The hosted version is suitable only as an internship demonstration, not production healthcare use. The application displays a notice in hosted mode; do not enter sensitive personal or medical details. Reliable hosted persistence would require a persistent external database, which this project intentionally does not configure.
+   ```powershell
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+   ```
+
+   Use the same secret across all Vercel instances for a deployment. Never commit it.
+4. No database URL or external database credentials are required. Deploy the project; `api/index.js` handles the API and `vercel.json` routes `/api/*` to it.
+5. After deployment, check `<your-deployment-url>/api/health`. Its `storage` value should be `temporary-per-instance`.
+
+Vercel's filesystem is not persistent. In hosted mode the application uses a SQLite file in the function's temporary directory for demo data, while login sessions use a signed, stateless cookie so they remain verifiable across function instances. Hosted cookies are HttpOnly, Secure, SameSite=Lax, and expire after eight hours. Logout clears the browser's cookie; without shared persistent storage, a copied token cannot be revoked server-side before expiry. Hosted registration is disabled because a newly-created account would not reliably exist on another function instance. Use the preloaded demo accounts instead. Other hosted changes can disappear on cold starts and are not shared reliably between instances. The hosted version is suitable only as an internship demonstration, not production healthcare use. The application displays a notice in hosted mode; do not enter sensitive personal or medical details.
 
 ## Known limitations
 
 - Local data is persistent in `data/mediconnect.sqlite`; back up that file if you need to preserve local records.
 - Hosted Vercel data is temporary, instance-local and may reset. A successful hosted build does not make the database persistent.
+- Hosted sign-in requires `SESSION_SECRET`; registration is unavailable there. Sessions are short-lived and signed rather than stored server-side.
 - The hosted site has not been validated from this repository; verify it using the deployment URL after deploying.
 - Do not use this demonstration app for real patient data or production healthcare workflows.
 

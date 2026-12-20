@@ -5,6 +5,12 @@ const crypto = require('node:crypto');
 const db = require('./database.js');
 if (!db || typeof db.ensureSchema !== 'function') throw new TypeError('The database module does not expose ensureSchema.');
 
+const SESSION_TTL_SECONDS = db.isEphemeral ? 8 * 60 * 60 : 30 * 24 * 60 * 60;
+const SESSION_SECRET = db.isEphemeral ? process.env.SESSION_SECRET || '' : '';
+if (db.isEphemeral && Buffer.byteLength(SESSION_SECRET) < 32) {
+  throw new Error('Set SESSION_SECRET to a random value of at least 32 bytes in Vercel environment variables.');
+}
+
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const mime = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml', '.ico':'image/x-icon' };
@@ -31,12 +37,18 @@ function cookie(req, key) {
   const part = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(`${key}=`));
   return part ? part.slice(key.length + 1) : '';
 }
-function sessionCookie(token, maxAge = 2592000) {
+function sessionCookie(token, maxAge = SESSION_TTL_SECONDS) {
   return `mc_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${process.env.NODE_ENV === 'production' || process.env.VERCEL ? '; Secure' : ''}`;
 }
 async function auth(req) {
   const token = cookie(req, 'mc_session');
   if (!token) return null;
+  if (db.isEphemeral) {
+    const claims = readHostedSession(token);
+    if (!claims) return null;
+    return db.get(`SELECT u.*,? AS token FROM users u
+      WHERE LOWER(u.email)=LOWER(?) AND u.active=TRUE AND u.deleted_at IS NULL`,token,claims.email);
+  }
   const session = await db.get(`SELECT u.*,s.token FROM sessions s JOIN users u ON u.id=s.user_id
     WHERE s.token=? AND s.expires_at>? AND u.active=TRUE AND u.deleted_at IS NULL`, token, Date.now());
   if (!session) await db.run('DELETE FROM sessions WHERE token=?', token);
@@ -62,6 +74,31 @@ const validDate = value => {
   return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0,10) === value;
 };
 const validTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '');
+function createHostedSession(user) {
+  const issuedAt = Math.floor(Date.now()/1000);
+  const payload = Buffer.from(JSON.stringify({
+    email:user.email,
+    issuedAt,
+    expiresAt:issuedAt+SESSION_TTL_SECONDS
+  })).toString('base64url');
+  const signature = crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest('base64url');
+  return `v1.${payload}.${signature}`;
+}
+function readHostedSession(token) {
+  const [version,payload,signature,...extra] = token.split('.');
+  if (version!=='v1'||!payload||!signature||extra.length) return null;
+  const expected = crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest();
+  const actual = Buffer.from(signature,'base64url');
+  if (actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected)) return null;
+  let claims;
+  try { claims=JSON.parse(Buffer.from(payload,'base64url').toString('utf8')); }
+  catch { return null; }
+  const now = Math.floor(Date.now()/1000);
+  if (!validEmail(claims?.email)||!Number.isSafeInteger(claims.issuedAt)||!Number.isSafeInteger(claims.expiresAt)
+      ||claims.issuedAt>now+60||claims.expiresAt<=now
+      ||claims.expiresAt-claims.issuedAt!==SESSION_TTL_SECONDS) return null;
+  return claims;
+}
 
 async function doctorRows() {
   const rows = await db.all(`SELECT u.id,u.name,d.specialization,d.qualification,d.experience,
@@ -85,6 +122,7 @@ async function api(req, res, url) {
   if (method === 'GET' && p === '/api/doctors') return send(res,200,{doctors:await doctorRows()});
 
   if (method === 'POST' && p === '/api/register') {
+    if (db.isEphemeral) return send(res,503,{error:'Registration is unavailable in the hosted demo. Use a demonstration account.'});
     if (!b || !String(b.name||'').trim() || String(b.name).trim().length>120 || !validEmail(b.email) || String(b.password||'').length < 8 || !validPhone(b.phone) || !Number.isInteger(+b.age) || +b.age < 1 || +b.age > 120 || !['Female','Male','Non-binary','Prefer not to say'].includes(b.gender)) return send(res,400,{error:'Please complete every field. Password must be at least 8 characters.'});
     try {
       const created = await db.transaction(async tx => {
@@ -93,7 +131,7 @@ async function api(req, res, url) {
         return result;
       });
       const token = crypto.randomBytes(32).toString('hex');
-      await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,created.id,Date.now()+30*86400000);
+      await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,created.id,Date.now()+SESSION_TTL_SECONDS*1000);
       return send(res,201,{user:safe(created)},{'Set-Cookie':sessionCookie(token)});
     } catch (error) { return send(res,409,{error:isUniqueConstraint(error)?'An account with this email already exists.':'Could not create account.'}); }
   }
@@ -104,13 +142,13 @@ async function api(req, res, url) {
     const [salt,expected] = user.password_hash.split(':');
     const actual = crypto.scryptSync(String(b.password),salt,64);
     if (!crypto.timingSafeEqual(actual,Buffer.from(expected,'hex'))) return send(res,401,{error:'Email or password is incorrect.'});
-    const token = crypto.randomBytes(32).toString('hex');
-    await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,user.id,Date.now()+30*86400000);
+    const token = db.isEphemeral ? createHostedSession(user) : crypto.randomBytes(32).toString('hex');
+    if (!db.isEphemeral) await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,user.id,Date.now()+SESSION_TTL_SECONDS*1000);
     return send(res,200,{user:safe(user)},{'Set-Cookie':sessionCookie(token)});
   }
   const current = await auth(req);
   if (method === 'POST' && p === '/api/logout') {
-    if (current) await db.run('DELETE FROM sessions WHERE token=?',current.token);
+    if (current && !db.isEphemeral) await db.run('DELETE FROM sessions WHERE token=?',current.token);
     return send(res,200,{ok:true},{'Set-Cookie':sessionCookie('',0)});
   }
   if (method === 'GET' && p === '/api/me') return send(res,200,{user:safe(current)});
@@ -271,6 +309,7 @@ function ensureSchema(){
 
 async function apiHandler(req,res){
   const url=new URL(req.url,'http://localhost');
+  if(!url.pathname.startsWith('/api/'))return send(res,404,{error:'Not found.'});
   try{await ensureSchema();await api(req,res,url);}
   catch(error){console.error('API request failed:',req.method,url.pathname,error);send(res,error.status||500,{error:error.status?error.message:'Something went wrong.'});}
 }
