@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const databaseModule = require('./database.js');
-const db = databaseModule.default || databaseModule;
+const db = [databaseModule, databaseModule.default].find(candidate => typeof candidate?.ensureSchema === 'function');
+if (!db) throw new TypeError('The database module does not expose ensureSchema.');
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
