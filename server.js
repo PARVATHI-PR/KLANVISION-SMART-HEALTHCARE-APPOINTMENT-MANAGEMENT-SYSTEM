@@ -6,9 +6,18 @@ const db = require('./database.js');
 if (!db || typeof db.ensureSchema !== 'function') throw new TypeError('The database module does not expose ensureSchema.');
 
 const SESSION_TTL_SECONDS = db.isEphemeral ? 8 * 60 * 60 : 30 * 24 * 60 * 60;
-const SESSION_SECRET = db.isEphemeral ? process.env.SESSION_SECRET || '' : '';
-if (db.isEphemeral && Buffer.byteLength(SESSION_SECRET) < 32) {
-  throw new Error('Set SESSION_SECRET to a random value of at least 32 bytes in Vercel environment variables.');
+function hostedSessionSecret() {
+  const secret = process.env['SESSION_SECRET'];
+  const byteLength = typeof secret === 'string' ? Buffer.byteLength(secret, 'utf8') : 0;
+  if (byteLength < 32) {
+    const environment = process.env.VERCEL_ENV || 'unknown';
+    const reason = byteLength === 0 ? 'missing' : `too short (${byteLength} bytes)`;
+    throw Object.assign(
+      new Error(`Invalid SESSION_SECRET for Vercel ${environment} deployment: ${reason}.`),
+      { status:503 }
+    );
+  }
+  return secret;
 }
 
 const PORT = Number(process.env.PORT || 3000);
@@ -75,19 +84,21 @@ const validDate = value => {
 };
 const validTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '');
 function createHostedSession(user) {
+  const secret = hostedSessionSecret();
   const issuedAt = Math.floor(Date.now()/1000);
   const payload = Buffer.from(JSON.stringify({
     email:user.email,
     issuedAt,
     expiresAt:issuedAt+SESSION_TTL_SECONDS
   })).toString('base64url');
-  const signature = crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest('base64url');
+  const signature = crypto.createHmac('sha256',secret).update(payload).digest('base64url');
   return `v1.${payload}.${signature}`;
 }
 function readHostedSession(token) {
+  const secret = hostedSessionSecret();
   const [version,payload,signature,...extra] = token.split('.');
   if (version!=='v1'||!payload||!signature||extra.length) return null;
-  const expected = crypto.createHmac('sha256',SESSION_SECRET).update(payload).digest();
+  const expected = crypto.createHmac('sha256',secret).update(payload).digest();
   const actual = Buffer.from(signature,'base64url');
   if (actual.length!==expected.length||!crypto.timingSafeEqual(actual,expected)) return null;
   let claims;
@@ -137,6 +148,7 @@ async function api(req, res, url) {
   }
   if (method === 'POST' && p === '/api/login') {
     if (!b?.email || !b?.password) return send(res,400,{error:'Enter your email and password.'});
+    if (db.isEphemeral) hostedSessionSecret();
     const user = await db.get('SELECT * FROM users WHERE LOWER(email)=LOWER(?) AND active=TRUE AND deleted_at IS NULL',b.email);
     if (!user) return send(res,401,{error:'Email or password is incorrect.'});
     const [salt,expected] = user.password_hash.split(':');

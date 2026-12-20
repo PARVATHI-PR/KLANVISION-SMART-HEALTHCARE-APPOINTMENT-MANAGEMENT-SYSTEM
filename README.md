@@ -50,7 +50,7 @@ These are synthetic demonstration accounts, not real user credentials. Seed init
    node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
    ```
 
-   Use the same secret across all Vercel instances for a deployment. Never commit it.
+   Use the same secret across all Vercel instances for a deployment. Never commit it. The API reads and validates the runtime `SESSION_SECRET` when hosted authentication is used; missing or short values return a safe diagnostic naming the Vercel environment and byte count, never the secret itself.
 4. No database URL or external database credentials are required. Deploy the project; `api/index.js` handles the API and `vercel.json` routes `/api/*` to it.
 5. After deployment, check `<your-deployment-url>/api/health`. Its `storage` value should be `temporary-per-instance`.
 

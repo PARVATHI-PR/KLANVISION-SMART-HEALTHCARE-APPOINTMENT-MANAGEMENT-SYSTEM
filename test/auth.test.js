@@ -18,6 +18,7 @@ function temporaryDirectory(t) {
 
 function runAuthScript(directory,environment,script) {
   const env={...process.env,...environment,TEMP:directory,TMP:directory};
+  if(environment.SESSION_SECRET===null)delete env.SESSION_SECRET;
   if(!Object.hasOwn(environment,'VERCEL'))delete env.VERCEL;
   const source=`
     const db=require(${JSON.stringify(databaseModule)});
@@ -60,19 +61,52 @@ test('local login persists a session and logout invalidates it',t=>{
   assert.equal(output,'local-auth-pass');
 });
 
-test('hosted startup reports a missing session secret',t=>{
+test('hosted accepts a session secret with exactly 32 bytes',t=>{
   const directory=temporaryDirectory(t);
-  const environment={...process.env,VERCEL:'1',TEMP:directory,TMP:directory};
-  delete environment.SESSION_SECRET;
-  assert.throws(
-    ()=>execFileSync(process.execPath,['-e',`require(${JSON.stringify(serverModule)})`],{
-      cwd:root,
-      env:environment,
-      encoding:'utf8',
-      stdio:['ignore','pipe','pipe']
-    }),
-    error=>error.status!==0&&error.stderr.includes('Set SESSION_SECRET to a random value of at least 32 bytes')
-  );
+  const output=runAuthScript(directory,{VERCEL:'1',VERCEL_ENV:'production',SESSION_SECRET:'s'.repeat(32)},`
+    const login=await request('POST','/api/login',{email:'patient@mediconnect.test',password:'PatientDemo123!'});
+    if(login.status!==200)throw Error('Exactly 32 secret bytes were rejected');
+    const cookie=login.headers['Set-Cookie'].split(';')[0];
+    const me=await request('GET','/api/me',undefined,cookie);
+    if(me.json.user?.email!=='patient@mediconnect.test')throw Error('Session did not verify with the configured environment secret');
+    console.log('32-byte-secret-pass');
+  `);
+  assert.equal(output,'32-byte-secret-pass');
+});
+
+test('hosted missing session secret is diagnosed when login is requested',t=>{
+  const directory=temporaryDirectory(t);
+  const output=runAuthScript(directory,{VERCEL:'1',VERCEL_ENV:'production',SESSION_SECRET:null},`
+    const doctors=await request('GET','/api/doctors');
+    const login=await request('POST','/api/login',{email:'patient@mediconnect.test',password:'PatientDemo123!'});
+    if(doctors.status!==200)throw Error('Missing session configuration blocked the public API');
+    if(login.status!==503||!login.json.error.includes('production deployment: missing'))throw Error('Missing secret was not diagnosed safely');
+    console.log('missing-secret-diagnosed');
+  `);
+  assert.equal(output,'missing-secret-diagnosed');
+});
+
+test('hosted rejects a session secret shorter than 32 bytes',t=>{
+  const directory=temporaryDirectory(t);
+  const output=runAuthScript(directory,{VERCEL:'1',VERCEL_ENV:'preview',SESSION_SECRET:'s'.repeat(31)},`
+    const login=await request('POST','/api/login',{email:'patient@mediconnect.test',password:'PatientDemo123!'});
+    if(login.status!==503||!login.json.error.includes('preview deployment: too short (31 bytes)'))throw Error('Short secret was not rejected with a safe diagnostic');
+    console.log('short-secret-rejected');
+  `);
+  assert.equal(output,'short-secret-rejected');
+});
+
+test('hosted reads the session secret from runtime environment after module load',t=>{
+  const directory=temporaryDirectory(t);
+  const output=runAuthScript(directory,{VERCEL:'1',VERCEL_ENV:'preview',SESSION_SECRET:null},`
+    process.env.SESSION_SECRET='r'.repeat(32);
+    const login=await request('POST','/api/login',{email:'patient@mediconnect.test',password:'PatientDemo123!'});
+    if(login.status!==200)throw Error('Runtime environment secret was not loaded');
+    const me=await request('GET','/api/me',undefined,login.headers['Set-Cookie'].split(';')[0]);
+    if(me.json.user?.email!=='patient@mediconnect.test')throw Error('Runtime-loaded secret did not verify session');
+    console.log('runtime-secret-pass');
+  `);
+  assert.equal(output,'runtime-secret-pass');
 });
 
 test('Vercel stateless sessions survive a different function instance and enforce expiry',t=>{
