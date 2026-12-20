@@ -2,96 +2,209 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { DatabaseSync } = require('node:sqlite');
+const db = require('./database');
 
 const PORT = Number(process.env.PORT || 3000);
-// Serverless bundles are mounted read-only at /var/task. Keep their temporary
-// database under /tmp, while allowing persistent hosts to set DATA_DIR.
-const DATA_DIR = process.env.DATA_DIR || (process.env.VERCEL
-  ? path.join(process.env.TMPDIR || '/tmp', 'mediconnect')
-  : path.join(__dirname, 'data'));
-fs.mkdirSync(DATA_DIR, { recursive: true });
-const db = new DatabaseSync(path.join(DATA_DIR, 'mediconnect.sqlite'));
-db.exec(`PRAGMA foreign_keys=ON;
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE, phone TEXT NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','doctor','patient')), active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS patients(user_id INTEGER PRIMARY KEY REFERENCES users(id), age INTEGER NOT NULL, gender TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS doctors(user_id INTEGER PRIMARY KEY REFERENCES users(id), specialization TEXT NOT NULL, qualification TEXT NOT NULL, experience INTEGER NOT NULL DEFAULT 0, fee INTEGER NOT NULL DEFAULT 0, bio TEXT NOT NULL DEFAULT '', days TEXT NOT NULL DEFAULT 'Mon,Tue,Wed,Thu,Fri', slots TEXT NOT NULL DEFAULT '09:00,10:00,11:00,14:00,15:00', image TEXT NOT NULL DEFAULT '');
-CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY, patient_id INTEGER NOT NULL REFERENCES users(id), doctor_id INTEGER NOT NULL REFERENCES users(id), date TEXT NOT NULL, time TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'In person', status TEXT NOT NULL DEFAULT 'Scheduled' CHECK(status IN ('Scheduled','Completed','Cancelled','Rescheduled')), created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(doctor_id,date,time));
-CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, appointment_id INTEGER NOT NULL REFERENCES appointments(id), previous_status TEXT, new_status TEXT NOT NULL, changed_by INTEGER NOT NULL REFERENCES users(id), changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
-CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
-`);
-// Additive migrations keep databases created by earlier releases usable.
-const userColumns = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
-if (!userColumns.includes('username')) db.exec('ALTER TABLE users ADD COLUMN username TEXT');
-if (!userColumns.includes('deleted_at')) db.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT');
-db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique ON users(username COLLATE NOCASE) WHERE username IS NOT NULL AND username <> ''");
-const count = db.prepare('SELECT COUNT(*) n FROM users').get().n;
-function hash(password, salt = crypto.randomBytes(16).toString('hex')) { return `${salt}:${crypto.scryptSync(password, salt, 64).toString('hex')}`; }
-function seedDoctor(name,email,phone,specialization,qualification,experience,fee,bio,days,slots){const pw=hash('Demo1234!'); const u=db.prepare("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'doctor')").run(name,email,phone,pw); db.prepare('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio,days,slots) VALUES(?,?,?,?,?,?,?,?)').run(Number(u.lastInsertRowid),specialization,qualification,experience,fee,bio,days,slots);}
-if (!count) {
-  db.prepare("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?, 'admin')").run('MediConnect Admin','admin@mediconnect.test','+1 555 0100',hash('Admin123!'));
-  seedDoctor('Dr. Amelia Chen','amelia@mediconnect.test','+1 555 0142','Cardiology','MD, FACC',12,120,'Helping patients build healthier hearts through thoughtful, evidence-based care.','Mon,Tue,Wed,Fri','09:00,10:00,11:00,14:00,15:00');
-  seedDoctor('Dr. Marcus Rivera','marcus@mediconnect.test','+1 555 0187','Dermatology','MD, FAAD',9,95,'Specialist in skin health, preventive care and patient-first treatment plans.','Mon,Wed,Thu,Fri','09:00,10:00,12:00,14:00,16:00');
-  seedDoctor('Dr. Priya Nair','priya@mediconnect.test','+1 555 0134','Pediatrics','MBBS, DCH',14,85,'A warm and experienced pediatrician supporting children at every stage.','Tue,Wed,Thu,Sat','09:00,10:00,11:00,13:00,15:00');
-  seedDoctor('Dr. Oliver Brooks','oliver@mediconnect.test','+1 555 0162','Neurology','MD, FAAN',16,140,'Neurology care grounded in listening closely and finding clear next steps.','Mon,Tue,Thu,Fri','10:00,11:00,13:00,14:00,15:00');
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const mime = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml', '.ico':'image/x-icon' };
+
+function hash(password, salt = crypto.randomBytes(16).toString('hex')) {
+  return `${salt}:${crypto.scryptSync(password, salt, 64).toString('hex')}`;
 }
-const mime={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml'};
-function send(res,status,data,headers={}){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',...headers});res.end(JSON.stringify(data));}
-function cookie(req,key){const part=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith(key+'='));return part?decodeURIComponent(part.slice(key.length+1)):'';}
-function auth(req){const token=cookie(req,'mc_session');if(!token)return null;const s=db.prepare('SELECT u.*, s.token FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>? AND u.active=1 AND u.deleted_at IS NULL').get(token,Date.now());if(!s&&token)db.prepare('DELETE FROM sessions WHERE token=?').run(token);return s||null;}
-function safe(u){return u&&{id:u.id,name:u.name,email:u.email,phone:u.phone,role:u.role};}
-function doctorRows(){return db.prepare(`SELECT u.id,u.name,u.email,u.phone,d.specialization,d.qualification,d.experience,d.fee,d.bio,d.days,d.slots,d.image FROM users u JOIN doctors d ON d.user_id=u.id WHERE u.active=1 ORDER BY u.name`).all().map(d=>({...d,days:d.days.split(','),slots:d.slots.split(',')}));}
-async function body(req){let b='';for await(const c of req)b+=c;if(!b)return {};try{return JSON.parse(b);}catch{return null;}}
-function requireRole(u,roles){return u&&roles.includes(u.role);}
-async function api(req,res,url){
-  const method=req.method, p=url.pathname, u=auth(req); let b;
-  if(method==='POST')b=await body(req);
-  if(method==='GET'&&p==='/api/doctors')return send(res,200,{doctors:doctorRows()});
-  if(method==='POST'&&p==='/api/register'){
-    if(!b||!b.name?.trim()||!/^\S+@\S+\.\S+$/.test(b.email||'')||!/^.{8,}$/.test(b.password||'')||!b.phone?.trim()||!Number.isInteger(+b.age)||+b.age<1||+b.age>120||!['Female','Male','Non-binary','Prefer not to say'].includes(b.gender))return send(res,400,{error:'Please complete every field. Password must be at least 8 characters.'});
-    try{const r=db.prepare("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'patient')").run(b.name.trim(),b.email.trim(),b.phone.trim(),hash(b.password));const id=Number(r.lastInsertRowid);db.prepare('INSERT INTO patients(user_id,age,gender) VALUES(?,?,?)').run(id,+b.age,b.gender); const token=crypto.randomBytes(32).toString('hex');db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token,id,Date.now()+30*86400000); return send(res,201,{user:safe(db.prepare('SELECT * FROM users WHERE id=?').get(id))},{'Set-Cookie':`mc_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`});}catch{return send(res,409,{error:'An account with this email already exists.'});}
+function send(res, status, data, headers = {}) {
+  res.writeHead(status, { 'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', ...headers });
+  res.end(JSON.stringify(data));
+}
+function cookie(req, key) {
+  const part = (req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(`${key}=`));
+  return part ? decodeURIComponent(part.slice(key.length + 1)) : '';
+}
+function sessionCookie(token, maxAge = 2592000) {
+  return `mc_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${process.env.NODE_ENV === 'production' || process.env.VERCEL ? '; Secure' : ''}`;
+}
+async function auth(req) {
+  const token = cookie(req, 'mc_session');
+  if (!token) return null;
+  const session = await db.get(`SELECT u.*,s.token FROM sessions s JOIN users u ON u.id=s.user_id
+    WHERE s.token=? AND s.expires_at>? AND u.active=TRUE AND u.deleted_at IS NULL`, token, Date.now());
+  if (!session) await db.run('DELETE FROM sessions WHERE token=?', token);
+  return session || null;
+}
+function safe(user) {
+  return user && { id:user.id, name:user.name, email:user.email, phone:user.phone, role:user.role };
+}
+async function body(req) {
+  let value = '';
+  for await (const chunk of req) {
+    value += chunk;
+    if (value.length > 1_000_000) throw Object.assign(new Error('Request is too large.'), { status:413 });
   }
-  if(method==='POST'&&p==='/api/login'){
-    if(!b||!b.email||!b.password)return send(res,400,{error:'Enter your email and password.'});const x=db.prepare('SELECT * FROM users WHERE email=? COLLATE NOCASE AND active=1').get(b.email);if(!x)return send(res,401,{error:'Email or password is incorrect.'});const [salt,expect]=x.password_hash.split(':');const actual=crypto.scryptSync(b.password,salt,64);if(!crypto.timingSafeEqual(actual,Buffer.from(expect,'hex')))return send(res,401,{error:'Email or password is incorrect.'});const token=crypto.randomBytes(32).toString('hex');db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token,x.id,Date.now()+30*86400000);return send(res,200,{user:safe(x)},{'Set-Cookie':`mc_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`});
+  if (!value) return {};
+  try { return JSON.parse(value); } catch { return null; }
+}
+const validEmail = value => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value || '');
+const validPhone = value => /^[+\d() .-]{7,24}$/.test(value || '');
+
+async function doctorRows() {
+  const rows = await db.all(`SELECT u.id,u.name,u.email,u.phone,d.specialization,d.qualification,d.experience,
+    d.fee,d.bio,d.days,d.slots,d.image FROM users u JOIN doctors d ON d.user_id=u.id
+    WHERE u.active=TRUE AND u.deleted_at IS NULL ORDER BY u.name`);
+  return rows.map(row => ({ ...row, days:row.days.split(','), slots:row.slots.split(',') }));
+}
+
+async function api(req, res, url) {
+  const { method } = req, p = url.pathname;
+  let b;
+  if (method === 'POST' || method === 'PATCH') b = await body(req);
+  if (method === 'GET' && p === '/api/doctors') return send(res,200,{doctors:await doctorRows()});
+
+  if (method === 'POST' && p === '/api/register') {
+    if (!b || !String(b.name||'').trim() || !validEmail(b.email) || String(b.password||'').length < 8 || !validPhone(b.phone) || !Number.isInteger(+b.age) || +b.age < 1 || +b.age > 120 || !['Female','Male','Non-binary','Prefer not to say'].includes(b.gender)) return send(res,400,{error:'Please complete every field. Password must be at least 8 characters.'});
+    try {
+      const created = await db.transaction(async tx => {
+        const result = await tx.get(`INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'patient') RETURNING *`,String(b.name).trim(),String(b.email).trim(),String(b.phone).trim(),hash(b.password));
+        await tx.run('INSERT INTO patients(user_id,age,gender) VALUES(?,?,?)',result.id,+b.age,b.gender);
+        return result;
+      });
+      const token = crypto.randomBytes(32).toString('hex');
+      await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,created.id,Date.now()+30*86400000);
+      return send(res,201,{user:safe(created)},{'Set-Cookie':sessionCookie(token)});
+    } catch (error) { return send(res,409,{error:error.code==='23505'?'An account with this email already exists.':'Could not create account.'}); }
   }
-  if(method==='POST'&&p==='/api/logout'){if(u)db.prepare('DELETE FROM sessions WHERE token=?').run(u.token);return send(res,200,{ok:true},{'Set-Cookie':'mc_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'});}
-  if(method==='GET'&&p==='/api/me')return send(res,200,{user:safe(u)});
-  if(!u)return send(res,401,{error:'Please sign in to continue.'});
-  if(p.startsWith('/api/admin/users')){
-    if(u.role!=='admin')return send(res,403,{error:'Administrator access required.'});
-    if(method==='GET'&&p==='/api/admin/users')return send(res,200,{users:db.prepare('SELECT id,name,email,phone,username,role,active,created_at FROM users WHERE deleted_at IS NULL ORDER BY created_at DESC,id DESC').all()});
-    if(method==='POST'&&p==='/api/admin/users'){
-      const role=b?.role, name=String(b?.name||'').trim(), email=String(b?.email||'').trim(), phone=String(b?.phone||'').trim(), username=String(b?.username||'').trim()||null, password=String(b?.password||'');
-      if(!name||name.length>120||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||!/^[+\d() .-]{7,24}$/.test(phone)||!['admin','doctor','patient'].includes(role)||password.length<10)return send(res,400,{error:'Enter a name, valid email and phone, supported role, and password of at least 10 characters.'});
-      if(username&&(username.length<3||username.length>40||!/^[\w.-]+$/.test(username)))return send(res,400,{error:'Username must be 3–40 letters, numbers, dots, underscores or hyphens.'});
-      if(role==='doctor'&&(!String(b.specialization||'').trim()||!String(b.qualification||'').trim()||!Number.isInteger(+b.experience)||+b.experience<0||!Number.isInteger(+b.fee)||+b.fee<0))return send(res,400,{error:'Complete the doctor specialization, qualification, experience and fee.'});
-      if(role==='patient'&&(!Number.isInteger(+b.age)||+b.age<1||+b.age>120||!['Female','Male','Non-binary','Prefer not to say'].includes(b.gender)))return send(res,400,{error:'Enter valid patient age and gender.'});
-      try{db.exec('BEGIN IMMEDIATE');const result=db.prepare('INSERT INTO users(name,email,phone,password_hash,role,active,username) VALUES(?,?,?,?,?,?,?)').run(name,email,phone,hash(password),role,b.active===false?0:1,username);const id=Number(result.lastInsertRowid);if(role==='doctor')db.prepare('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio) VALUES(?,?,?,?,?,?)').run(id,String(b.specialization).trim(),String(b.qualification).trim(),+b.experience,+b.fee,String(b.bio||'').trim());if(role==='patient')db.prepare('INSERT INTO patients(user_id,age,gender) VALUES(?,?,?)').run(id,+b.age,b.gender);db.exec('COMMIT');return send(res,201,{user:db.prepare('SELECT id,name,email,phone,username,role,active,created_at FROM users WHERE id=?').get(id)});}catch(e){try{db.exec('ROLLBACK')}catch{}return send(res,409,{error:e.message.includes('UNIQUE')?'That email or username is already in use.':'Could not create the account.'});}
+  if (method === 'POST' && p === '/api/login') {
+    if (!b?.email || !b?.password) return send(res,400,{error:'Enter your email and password.'});
+    const user = await db.get('SELECT * FROM users WHERE LOWER(email)=LOWER(?) AND active=TRUE AND deleted_at IS NULL',b.email);
+    if (!user) return send(res,401,{error:'Email or password is incorrect.'});
+    const [salt,expected] = user.password_hash.split(':');
+    const actual = crypto.scryptSync(String(b.password),salt,64);
+    if (!crypto.timingSafeEqual(actual,Buffer.from(expected,'hex'))) return send(res,401,{error:'Email or password is incorrect.'});
+    const token = crypto.randomBytes(32).toString('hex');
+    await db.run('INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)',token,user.id,Date.now()+30*86400000);
+    return send(res,200,{user:safe(user)},{'Set-Cookie':sessionCookie(token)});
+  }
+  const current = await auth(req);
+  if (method === 'POST' && p === '/api/logout') {
+    if (current) await db.run('DELETE FROM sessions WHERE token=?',current.token);
+    return send(res,200,{ok:true},{'Set-Cookie':sessionCookie('',0)});
+  }
+  if (method === 'GET' && p === '/api/me') return send(res,200,{user:safe(current)});
+  if (!current) return send(res,401,{error:'Please sign in to continue.'});
+
+  if (p.startsWith('/api/admin/users')) {
+    if (current.role !== 'admin') return send(res,403,{error:'Administrator access required.'});
+    if (method === 'GET' && p === '/api/admin/users') return send(res,200,{users:await db.all('SELECT id,name,email,phone,username,role,active,created_at FROM users WHERE deleted_at IS NULL ORDER BY created_at DESC,id DESC')});
+    if (method === 'POST' && p === '/api/admin/users') {
+      const role=b?.role,name=String(b?.name||'').trim(),email=String(b?.email||'').trim(),phone=String(b?.phone||'').trim(),username=String(b?.username||'').trim()||null,password=String(b?.password||'');
+      if (!name || name.length>120 || !validEmail(email) || !validPhone(phone) || !['admin','doctor','patient'].includes(role) || password.length<10) return send(res,400,{error:'Enter a name, valid email and phone, supported role, and password of at least 10 characters.'});
+      if (username && (username.length<3 || username.length>40 || !/^[\w.-]+$/.test(username))) return send(res,400,{error:'Username must be 3–40 letters, numbers, dots, underscores or hyphens.'});
+      if (role==='doctor' && (!String(b.specialization||'').trim() || !String(b.qualification||'').trim() || !Number.isInteger(+b.experience) || +b.experience<0 || !Number.isInteger(+b.fee) || +b.fee<0)) return send(res,400,{error:'Complete the doctor specialization, qualification, experience and fee.'});
+      if (role==='patient' && (!Number.isInteger(+b.age) || +b.age<1 || +b.age>120 || !['Female','Male','Non-binary','Prefer not to say'].includes(b.gender))) return send(res,400,{error:'Enter valid patient age and gender.'});
+      try {
+        const user = await db.transaction(async tx => {
+          const created = await tx.get('INSERT INTO users(name,email,phone,password_hash,role,active,username) VALUES(?,?,?,?,?,?,?) RETURNING *',name,email,phone,hash(password),role,b.active!==false,username);
+          if (role==='doctor') await tx.run('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio) VALUES(?,?,?,?,?,?)',created.id,String(b.specialization).trim(),String(b.qualification).trim(),+b.experience,+b.fee,String(b.bio||'').trim());
+          if (role==='patient') await tx.run('INSERT INTO patients(user_id,age,gender) VALUES(?,?,?)',created.id,+b.age,b.gender);
+          return created;
+        });
+        return send(res,201,{user:{id:user.id,name:user.name,email:user.email,phone:user.phone,username:user.username,role:user.role,active:user.active,created_at:user.created_at}});
+      } catch (error) { return send(res,409,{error:error.code==='23505'?'That email or username is already in use.':'Could not create the account.'}); }
     }
-    const userMatch=p.match(/^\/api\/admin\/users\/(\d+)(?:\/(status))?$/);
-    if(userMatch){const id=+userMatch[1], target=db.prepare('SELECT * FROM users WHERE id=? AND deleted_at IS NULL').get(id);if(!target)return send(res,404,{error:'User not found.'});if(id===u.id&&userMatch[2])return send(res,400,{error:'You cannot deactivate your own administrator account.'});
-      if(method==='PATCH'&&userMatch[2]){if(![true,false].includes(b?.active))return send(res,400,{error:'Choose an account status.'});db.exec('BEGIN IMMEDIATE');db.prepare('UPDATE users SET active=? WHERE id=?').run(b.active?1:0,id);if(!b.active)db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);db.exec('COMMIT');return send(res,200,{ok:true});}
-      if(method==='PATCH'&&!userMatch[2]){const name=String(b?.name||'').trim(),email=String(b?.email||'').trim(),phone=String(b?.phone||'').trim(),username=String(b?.username||'').trim()||null,role=b?.role;if(!name||name.length>120||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[+\d() .-]{7,24}$/.test(phone)||!['admin','doctor','patient'].includes(role))return send(res,400,{error:'Enter valid name, email, phone and account type.'});if(target.role!==role&&target.role==='admin')return send(res,400,{error:'Administrator accounts cannot be changed to another role.'});try{db.exec('BEGIN IMMEDIATE');db.prepare('UPDATE users SET name=?,email=?,phone=?,username=?,role=? WHERE id=?').run(name,email,phone,username,role,id);if(target.role!==role){db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);if(target.role==='doctor')db.prepare('DELETE FROM doctors WHERE user_id=?').run(id);if(target.role==='patient')db.prepare('DELETE FROM patients WHERE user_id=?').run(id);if(role==='doctor')db.prepare('INSERT INTO doctors(user_id,specialization,qualification) VALUES(?,?,?)').run(id,String(b.specialization||'General').trim(),String(b.qualification||'').trim()||'Not specified');if(role==='patient')db.prepare('INSERT INTO patients(user_id,age,gender) VALUES(?,?,?)').run(id,18,'Prefer not to say');}else if(role==='doctor')db.prepare('UPDATE doctors SET specialization=?,qualification=?,experience=?,fee=? WHERE user_id=?').run(String(b.specialization||'General').trim(),String(b.qualification||'Not specified').trim(),Math.max(0,+b.experience||0),Math.max(0,+b.fee||0),id);db.exec('COMMIT');return send(res,200,{user:db.prepare('SELECT id,name,email,phone,username,role,active,created_at FROM users WHERE id=?').get(id)});}catch(e){try{db.exec('ROLLBACK')}catch{}return send(res,409,{error:e.message.includes('UNIQUE')?'That email or username is already in use.':'Could not update this account.'});}}
-      if(method==='DELETE'&&!userMatch[2]){if(id===u.id||target.role==='admin')return send(res,403,{error:'Administrator accounts are protected from deletion.'});db.exec('BEGIN IMMEDIATE');db.prepare('UPDATE users SET active=0,deleted_at=CURRENT_TIMESTAMP WHERE id=?').run(id);db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);db.exec('COMMIT');return send(res,200,{ok:true});}
+    const match=p.match(/^\/api\/admin\/users\/(\d+)(?:\/(status))?$/);
+    if (match) {
+      const id=+match[1],target=await db.get('SELECT * FROM users WHERE id=? AND deleted_at IS NULL',id);
+      if (!target) return send(res,404,{error:'User not found.'});
+      if (id===current.id && match[2]) return send(res,400,{error:'You cannot deactivate your own administrator account.'});
+      if (method==='PATCH' && match[2]) {
+        if (![true,false].includes(b?.active)) return send(res,400,{error:'Choose an account status.'});
+        await db.transaction(async tx=>{await tx.run('UPDATE users SET active=? WHERE id=?',b.active,id);if(!b.active)await tx.run('DELETE FROM sessions WHERE user_id=?',id);});
+        return send(res,200,{ok:true});
+      }
+      if (method==='PATCH' && !match[2]) {
+        const name=String(b?.name||'').trim(),email=String(b?.email||'').trim(),phone=String(b?.phone||'').trim(),username=String(b?.username||'').trim()||null,role=b?.role;
+        if (!name || name.length>120 || !validEmail(email) || !validPhone(phone) || !['admin','doctor','patient'].includes(role)) return send(res,400,{error:'Enter valid name, email, phone and account type.'});
+        if (target.role!==role && target.role==='admin') return send(res,400,{error:'Administrator accounts cannot be changed to another role.'});
+        try {
+          const user=await db.transaction(async tx=>{
+            await tx.run('UPDATE users SET name=?,email=?,phone=?,username=?,role=? WHERE id=?',name,email,phone,username,role,id);
+            if(target.role!==role){await tx.run('DELETE FROM sessions WHERE user_id=?',id);if(target.role==='doctor')await tx.run('DELETE FROM doctors WHERE user_id=?',id);if(target.role==='patient')await tx.run('DELETE FROM patients WHERE user_id=?',id);if(role==='doctor')await tx.run("INSERT INTO doctors(user_id,specialization,qualification) VALUES(?,?,'Not specified')",id,String(b.specialization||'General').trim());if(role==='patient')await tx.run("INSERT INTO patients(user_id,age,gender) VALUES(?,18,'Prefer not to say')",id);} else if(role==='doctor') await tx.run("UPDATE doctors SET specialization=?,qualification=?,experience=?,fee=? WHERE user_id=?",String(b.specialization||'General').trim(),String(b.qualification||'Not specified').trim(),Math.max(0,+b.experience||0),Math.max(0,+b.fee||0),id);
+            return tx.get('SELECT id,name,email,phone,username,role,active,created_at FROM users WHERE id=?',id);
+          });
+          return send(res,200,{user});
+        } catch(error) { return send(res,409,{error:error.code==='23505'?'That email or username is already in use.':'Could not update this account.'}); }
+      }
+      if (method==='DELETE' && !match[2]) {
+        if (id===current.id || target.role==='admin') return send(res,403,{error:'Administrator accounts are protected from deletion.'});
+        await db.transaction(async tx=>{await tx.run('UPDATE users SET active=FALSE,deleted_at=CURRENT_TIMESTAMP WHERE id=?',id);await tx.run('DELETE FROM sessions WHERE user_id=?',id);});
+        return send(res,200,{ok:true});
+      }
     }
     return send(res,404,{error:'Not found.'});
   }
-  if(method==='GET'&&p==='/api/stats'){
-    if(u.role==='admin')return send(res,200,{stats:{patients:db.prepare("SELECT COUNT(*) n FROM users WHERE role='patient'").get().n,doctors:db.prepare("SELECT COUNT(*) n FROM users WHERE role='doctor'").get().n,total:db.prepare('SELECT COUNT(*) n FROM appointments').get().n,upcoming:db.prepare("SELECT COUNT(*) n FROM appointments WHERE status='Scheduled' AND date>=date('now')").get().n,completed:db.prepare("SELECT COUNT(*) n FROM appointments WHERE status='Completed'").get().n,cancelled:db.prepare("SELECT COUNT(*) n FROM appointments WHERE status='Cancelled'").get().n}});
-    const where=u.role==='doctor'?'doctor_id=?':'patient_id=?', id=u.id;const all=db.prepare(`SELECT COUNT(*) total, SUM(status='Scheduled' AND date>=date('now')) upcoming, SUM(status='Completed') completed,SUM(status='Cancelled') cancelled FROM appointments WHERE ${where}`).get(id);return send(res,200,{stats:{total:all.total||0,upcoming:all.upcoming||0,completed:all.completed||0,cancelled:all.cancelled||0}});
+
+  if (method==='GET' && p==='/api/stats') {
+    if (current.role==='admin') {
+      const [counts,appt]=await Promise.all([
+        db.get("SELECT COUNT(*) FILTER(WHERE role='patient') AS patients,COUNT(*) FILTER(WHERE role='doctor') AS doctors,COUNT(*) FILTER(WHERE active) AS active,COUNT(*) FILTER(WHERE NOT active) AS inactive FROM users WHERE deleted_at IS NULL"),
+        db.get("SELECT COUNT(*) AS total,COUNT(*) FILTER(WHERE status='Scheduled' AND date>=CURRENT_DATE) AS upcoming,COUNT(*) FILTER(WHERE status='Completed') AS completed,COUNT(*) FILTER(WHERE status='Cancelled') AS cancelled FROM appointments")
+      ]);
+      return send(res,200,{stats:{...counts,...appt}});
+    }
+    const column=current.role==='doctor'?'doctor_id':'patient_id';
+    const stats=await db.get(`SELECT COUNT(*) AS total,COUNT(*) FILTER(WHERE status='Scheduled' AND date>=CURRENT_DATE) AS upcoming,COUNT(*) FILTER(WHERE status='Completed') AS completed,COUNT(*) FILTER(WHERE status='Cancelled') AS cancelled FROM appointments WHERE ${column}=?`,current.id);
+    return send(res,200,{stats});
   }
-  if(method==='GET'&&p==='/api/appointments'){
-    let sql=`SELECT a.*,p.name patient_name,p.email patient_email,p.phone patient_phone,d.name doctor_name,dr.specialization,dr.fee FROM appointments a JOIN users p ON p.id=a.patient_id JOIN users d ON d.id=a.doctor_id JOIN doctors dr ON dr.user_id=d.id`;let args=[];if(u.role==='patient'){sql+=' WHERE a.patient_id=?';args=[u.id];}else if(u.role==='doctor'){sql+=' WHERE a.doctor_id=?';args=[u.id];}sql+=' ORDER BY a.date DESC,a.time DESC';return send(res,200,{appointments:db.prepare(sql).all(...args)});
+  if (method==='GET' && p==='/api/appointments') {
+    let sql=`SELECT a.*,p.name patient_name,p.email patient_email,p.phone patient_phone,d.name doctor_name,dr.specialization,dr.fee FROM appointments a JOIN users p ON p.id=a.patient_id JOIN users d ON d.id=a.doctor_id JOIN doctors dr ON dr.user_id=d.id`;
+    const params=[];if(current.role==='patient'){sql+=' WHERE a.patient_id=?';params.push(current.id);}else if(current.role==='doctor'){sql+=' WHERE a.doctor_id=?';params.push(current.id);}sql+=' ORDER BY a.date DESC,a.time DESC';
+    return send(res,200,{appointments:await db.all(sql,...params)});
   }
-  if(method==='POST'&&p==='/api/appointments'){
-    if(u.role!=='patient')return send(res,403,{error:'Only patients can book appointments.'});const doc=db.prepare('SELECT d.*,u.active FROM doctors d JOIN users u ON u.id=d.user_id WHERE d.user_id=?').get(+b.doctorId);if(!doc||!doc.active)return send(res,404,{error:'Doctor not found.'});const dt=new Date(`${b.date}T${b.time}:00`);if(!/^\d{4}-\d{2}-\d{2}$/.test(b.date||'')||dt<=new Date()||!doc.slots.split(',').includes(b.time)||!doc.days.split(',').includes(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date(`${b.date}T12:00`).getDay()]))return send(res,400,{error:'That date or time is not available.'});try{db.exec('BEGIN IMMEDIATE');const conflict=db.prepare("SELECT 1 FROM appointments WHERE doctor_id=? AND date=? AND time=? AND status IN ('Scheduled','Rescheduled')").get(doc.user_id,b.date,b.time);if(conflict)throw Error('This slot was just booked. Choose another time.');const mine=db.prepare("SELECT 1 FROM appointments WHERE patient_id=? AND date=? AND time=? AND status IN ('Scheduled','Rescheduled')").get(u.id,b.date,b.time);if(mine)throw Error('You already have an appointment at that time.');const r=db.prepare('INSERT INTO appointments(patient_id,doctor_id,date,time,type) VALUES(?,?,?,?,?)').run(u.id,doc.user_id,b.date,b.time,b.type==='Video'?'Video':'In person');db.prepare('INSERT INTO history(appointment_id,previous_status,new_status,changed_by) VALUES(?,NULL,?,?)').run(Number(r.lastInsertRowid),'Scheduled',u.id);db.exec('COMMIT');return send(res,201,{appointmentId:Number(r.lastInsertRowid)});}catch(e){try{db.exec('ROLLBACK')}catch{}return send(res,409,{error:e.message.includes('UNIQUE')?'This slot was just booked. Choose another time.':e.message});}
+  if (method==='POST' && p==='/api/appointments') {
+    if (current.role!=='patient') return send(res,403,{error:'Only patients can book appointments.'});
+    const doc=await db.get('SELECT d.*,u.active FROM doctors d JOIN users u ON u.id=d.user_id WHERE d.user_id=? AND u.deleted_at IS NULL',+b?.doctorId);
+    const dt=new Date(`${b?.date}T${b?.time}:00`);
+    if(!doc||!doc.active)return send(res,404,{error:'Doctor not found.'});
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(b?.date||'')||Number.isNaN(dt.valueOf())||dt<=new Date()||!doc.slots.split(',').includes(b.time)||!doc.days.split(',').includes(['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date(`${b.date}T12:00`).getDay()]))return send(res,400,{error:'That date or time is not available.'});
+    try {
+      const appointment=await db.transaction(async tx=>{
+        const conflict=await tx.get("SELECT 1 FROM appointments WHERE doctor_id=? AND date=? AND time=? AND status IN ('Scheduled','Rescheduled')",doc.user_id,b.date,b.time);
+        if(conflict)throw Object.assign(new Error('This slot was just booked. Choose another time.'),{status:409});
+        const mine=await tx.get("SELECT 1 FROM appointments WHERE patient_id=? AND date=? AND time=? AND status IN ('Scheduled','Rescheduled')",current.id,b.date,b.time);
+        if(mine)throw Object.assign(new Error('You already have an appointment at that time.'),{status:409});
+        const created=await tx.get('INSERT INTO appointments(patient_id,doctor_id,date,time,type) VALUES(?,?,?,?,?) RETURNING id',current.id,doc.user_id,b.date,b.time,b.type==='Video'?'Video':'In person');
+        await tx.run('INSERT INTO history(appointment_id,previous_status,new_status,changed_by) VALUES(?,NULL,?,?)',created.id,'Scheduled',current.id);
+        return created;
+      });
+      return send(res,201,{appointmentId:appointment.id});
+    } catch(error) { return send(res,error.status||409,{error:error.code==='23505'?'This slot was just booked. Choose another time.':error.message}); }
   }
-  const match=p.match(/^\/api\/appointments\/(\d+)\/status$/);if(method==='PATCH'&&match){const a=db.prepare('SELECT * FROM appointments WHERE id=?').get(+match[1]);if(!a)return send(res,404,{error:'Appointment not found.'});if(u.role==='patient'&&a.patient_id!==u.id)return send(res,403,{error:'Not authorized.'});if(u.role==='doctor'&&a.doctor_id!==u.id)return send(res,403,{error:'Not authorized.'});if(u.role==='admin'===false&&!['doctor','patient'].includes(u.role))return send(res,403,{error:'Not authorized.'});const allowed=['Scheduled','Completed','Cancelled','Rescheduled'];if(!allowed.includes(b.status)|| (u.role==='patient'&&!['Cancelled'].includes(b.status)) ||(u.role==='doctor'&&!['Completed','Cancelled','Rescheduled'].includes(b.status)))return send(res,400,{error:'That status change is not allowed.'});db.prepare('UPDATE appointments SET status=? WHERE id=?').run(b.status,a.id);db.prepare('INSERT INTO history(appointment_id,previous_status,new_status,changed_by) VALUES(?,?,?,?)').run(a.id,a.status,b.status,u.id);return send(res,200,{ok:true});}
-  if(method==='GET'&&p==='/api/history'){let sql='SELECT h.*,a.date,a.time,p.name patient_name,d.name doctor_name FROM history h JOIN appointments a ON a.id=h.appointment_id JOIN users p ON p.id=a.patient_id JOIN users d ON d.id=a.doctor_id';let args=[];if(u.role==='patient'){sql+=' WHERE a.patient_id=?';args=[u.id];}else if(u.role==='doctor'){sql+=' WHERE a.doctor_id=?';args=[u.id];}sql+=' ORDER BY h.changed_at DESC';return send(res,200,{history:db.prepare(sql).all(...args)});}
-  if(u.role==='admin'&&method==='GET'&&p==='/api/patients')return send(res,200,{patients:db.prepare("SELECT id,name,email,phone,created_at FROM users WHERE role='patient' ORDER BY created_at DESC").all()});
-  if(u.role==='admin'&&method==='POST'&&p==='/api/doctors'){try{const r=db.prepare("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'doctor')").run(b.name,b.email,b.phone,hash(b.password||'Doctor123!'));db.prepare('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio,days,slots) VALUES(?,?,?,?,?,?,?,?)').run(Number(r.lastInsertRowid),b.specialization,b.qualification,+b.experience,+b.fee,b.bio||'',(b.days||'Mon,Tue,Wed,Thu,Fri'),(b.slots||'09:00,10:00,11:00,14:00'));return send(res,201,{ok:true});}catch{return send(res,409,{error:'Could not add doctor. Check required fields and unique email.'});}}
-  if(u.role==='admin'&&method==='GET'&&p==='/api/admin/appointments')return send(res,200,{appointments:db.prepare('SELECT a.*,p.name patient_name,d.name doctor_name,dr.specialization FROM appointments a JOIN users p ON p.id=a.patient_id JOIN users d ON d.id=a.doctor_id JOIN doctors dr ON dr.user_id=d.id ORDER BY a.date DESC,a.time DESC').all()});
+  const statusMatch=p.match(/^\/api\/appointments\/(\d+)\/status$/);
+  if(method==='PATCH'&&statusMatch){
+    const appt=await db.get('SELECT * FROM appointments WHERE id=?',+statusMatch[1]);if(!appt)return send(res,404,{error:'Appointment not found.'});
+    if((current.role==='patient'&&appt.patient_id!==current.id)||(current.role==='doctor'&&appt.doctor_id!==current.id))return send(res,403,{error:'Not authorized.'});
+    const allowed=['Scheduled','Completed','Cancelled','Rescheduled'];if(!allowed.includes(b?.status)||(current.role==='patient'&&b.status!=='Cancelled')||(current.role==='doctor'&&!['Completed','Cancelled','Rescheduled'].includes(b.status)))return send(res,400,{error:'That status change is not allowed.'});
+    await db.transaction(async tx=>{await tx.run('UPDATE appointments SET status=? WHERE id=?',b.status,appt.id);await tx.run('INSERT INTO history(appointment_id,previous_status,new_status,changed_by) VALUES(?,?,?,?)',appt.id,appt.status,b.status,current.id);});
+    return send(res,200,{ok:true});
+  }
+  if(method==='GET'&&p==='/api/history'){
+    let sql='SELECT h.*,a.date,a.time,p.name patient_name,d.name doctor_name FROM history h JOIN appointments a ON a.id=h.appointment_id JOIN users p ON p.id=a.patient_id JOIN users d ON d.id=a.doctor_id';const params=[];if(current.role==='patient'){sql+=' WHERE a.patient_id=?';params.push(current.id);}else if(current.role==='doctor'){sql+=' WHERE a.doctor_id=?';params.push(current.id);}sql+=' ORDER BY h.changed_at DESC';return send(res,200,{history:await db.all(sql,...params)});
+  }
+  if(current.role==='admin'&&method==='GET'&&p==='/api/patients')return send(res,200,{patients:await db.all("SELECT id,name,email,phone,created_at FROM users WHERE role='patient' AND deleted_at IS NULL ORDER BY created_at DESC")});
+  if(current.role==='admin'&&method==='POST'&&p==='/api/doctors'){
+    try { await db.transaction(async tx=>{const created=await tx.get("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'doctor') RETURNING id",b.name,b.email,b.phone,hash(b.password||'Doctor123!'));await tx.run('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio,days,slots) VALUES(?,?,?,?,?,?,?,?)',created.id,b.specialization,b.qualification,+b.experience,+b.fee,b.bio||'',b.days||'Mon,Tue,Wed,Thu,Fri',b.slots||'09:00,10:00,11:00,14:00');});return send(res,201,{ok:true}); }
+    catch { return send(res,409,{error:'Could not add doctor. Check required fields and unique email.'}); }
+  }
+  if(current.role==='admin'&&method==='GET'&&p==='/api/admin/appointments')return send(res,200,{appointments:await db.all('SELECT a.*,p.name patient_name,d.name doctor_name,dr.specialization FROM appointments a JOIN users p ON p.id=a.patient_id JOIN users d ON d.id=a.doctor_id JOIN doctors dr ON dr.user_id=d.id ORDER BY a.date DESC,a.time DESC')});
   return send(res,404,{error:'Not found.'});
 }
-const server=http.createServer(async(req,res)=>{const url=new URL(req.url,'http://localhost');if(url.pathname.startsWith('/api/')){try{await api(req,res,url)}catch(e){console.error(e);send(res,500,{error:'Something went wrong.'})}return;}let file=path.join(__dirname,'public',url.pathname==='/'?'index.html':decodeURIComponent(url.pathname));if(!file.startsWith(path.join(__dirname,'public')))return send(res,403,{error:'Forbidden'});if(!fs.existsSync(file)||fs.statSync(file).isDirectory())file=path.join(__dirname,'public','index.html');res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream'});fs.createReadStream(file).pipe(res);});
-server.listen(PORT,'0.0.0.0',()=>console.log(`MediConnect running on http://localhost:${PORT}`));
+
+const server=http.createServer(async(req,res)=>{
+  const url=new URL(req.url,'http://localhost');
+  if(url.pathname.startsWith('/api/')){try{await api(req,res,url);}catch(error){console.error('API request failed:',req.method,url.pathname,error);send(res,error.status||500,{error:error.status?error.message:'Something went wrong.'});}return;}
+  let file;try{file=path.resolve(PUBLIC_DIR,url.pathname==='/'?'index.html':decodeURIComponent(url.pathname.slice(1)));}catch{return send(res,400,{error:'Invalid path.'});}
+  if(file!==PUBLIC_DIR&&!file.startsWith(PUBLIC_DIR+path.sep))return send(res,403,{error:'Forbidden'});
+  if(!fs.existsSync(file)||fs.statSync(file).isDirectory())file=path.join(PUBLIC_DIR,'index.html');
+  res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream'});fs.createReadStream(file).pipe(res);
+});
+
+db.ensureSchema().then(()=>server.listen(PORT,'0.0.0.0',()=>console.log(`MediConnect connected to PostgreSQL and listening on ${PORT}`)))
+  .catch(error=>{console.error('Database initialization failed:',error);process.exitCode=1;});
