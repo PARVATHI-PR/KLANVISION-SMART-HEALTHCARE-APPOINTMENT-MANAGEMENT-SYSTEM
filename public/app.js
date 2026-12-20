@@ -2,7 +2,7 @@ const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelect
 const img=(id,width=480)=>`https://images.unsplash.com/${id}?auto=format&fit=crop&w=${width}&q=88`;
 const photoSet=(i,widths)=>widths.map(width=>`${img(photos[i%photos.length],width)} ${width}w`).join(', ');
 const photos=['photo-1559839734-2b71ea197ec2','photo-1612349317150-e413f6a5b16d','photo-1594824476967-48c8b964273f','photo-1622253692010-333f2da6031d'];
-let user=null, doctors=[], currentPage='overview', adminTab='overview', bookDoctor=null, selectedSlot='', selectedDate='';
+let user=null, doctors=[], currentPage='overview', selectedSlot='', selectedDate='';
 const app=$('#app');
 function showStorageNotice(response){
   if(response.headers.get('X-Storage-Mode')!=='temporary-demo'||$('#storage-note'))return;
@@ -97,7 +97,7 @@ function appointmentDates(days){
 function openBooking(doctor){
   if(!user){location.hash='#login';return}
   if(user.role!=='patient'){toast('Only patient accounts can book appointments.');return}
-  bookDoctor=doctor;selectedSlot='';selectedDate='';
+  selectedSlot='';selectedDate='';
   const dates=appointmentDates(doctor.days);
   modal(`<div class="modalhead"><h3>Book ${esc(doctor.name)}</h3><button class="close" id="x">✕</button></div><p class="rolehint">${esc(doctor.specialization)} · $${doctor.fee} consultation</p><div class="field"><label>Choose a date</label><select id="bookdate"><option value="">Select an available day</option>${dates.map(date=>`<option value="${date.key}">${date.label}</option>`).join('')}</select></div><div class="field"><label>Available time</label><div class="slots" id="bookslots"></div></div><div class="field"><label>Consultation type</label><select id="booktype"><option>In person</option><option>Video</option></select></div><button class="btn wide" id="confirmbook" disabled>Confirm appointment</button>`);
   $('#x').onclick=closeModal;

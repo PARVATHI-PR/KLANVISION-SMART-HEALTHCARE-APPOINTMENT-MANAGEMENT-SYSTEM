@@ -93,8 +93,8 @@ function seedDemoData() {
     VALUES(?,?,?,?,?,?,?,?)
   `);
   const doctorProfiles = [
-    { email:'doctor@mediconnect.test', specialization:'Family Medicine', qualification:'MD', experience:8, fee:90, name:'Dr. Amelia Hart' },
-    { email:'specialist@mediconnect.test', specialization:'Cardiology', qualification:'MD, FACC', experience:12, fee:140, name:'Dr. Jordan Lee' }
+    { email:'doctor@mediconnect.test', specialization:'Family Medicine', qualification:'MD', experience:8, fee:90 },
+    { email:'specialist@mediconnect.test', specialization:'Cardiology', qualification:'MD, FACC', experience:12, fee:140 }
   ];
   for (const profile of doctorProfiles) {
     const user = findUser.get(profile.email);
