@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT 
 const userColumns = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
 if (!userColumns.includes('username')) db.exec('ALTER TABLE users ADD COLUMN username TEXT');
 if (!userColumns.includes('deleted_at')) db.exec('ALTER TABLE users ADD COLUMN deleted_at TEXT');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique ON users(username COLLATE NOCASE) WHERE username IS NOT NULL AND username <> ""');
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique ON users(username COLLATE NOCASE) WHERE username IS NOT NULL AND username <> ''");
 const count = db.prepare('SELECT COUNT(*) n FROM users').get().n;
 function hash(password, salt = crypto.randomBytes(16).toString('hex')) { return `${salt}:${crypto.scryptSync(password, salt, 64).toString('hex')}`; }
 function seedDoctor(name,email,phone,specialization,qualification,experience,fee,bio,days,slots){const pw=hash('Demo1234!'); const u=db.prepare("INSERT INTO users(name,email,phone,password_hash,role) VALUES(?,?,?,?,'doctor')").run(name,email,phone,pw); db.prepare('INSERT INTO doctors(user_id,specialization,qualification,experience,fee,bio,days,slots) VALUES(?,?,?,?,?,?,?,?)').run(Number(u.lastInsertRowid),specialization,qualification,experience,fee,bio,days,slots);}
