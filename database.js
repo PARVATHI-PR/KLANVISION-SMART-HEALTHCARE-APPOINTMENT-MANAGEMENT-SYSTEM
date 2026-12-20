@@ -238,11 +238,13 @@ async function close() {
   connection.close();
 }
 
-exports.all = all;
-exports.close = close;
-exports.databasePath = databasePath;
-exports.ensureSchema = ensureSchema;
-exports.get = get;
-exports.isEphemeral = isVercel;
-exports.run = run;
-exports.transaction = transaction;
+module.exports = {
+  all,
+  close,
+  databasePath,
+  ensureSchema,
+  get,
+  isEphemeral: isVercel,
+  run,
+  transaction
+};
