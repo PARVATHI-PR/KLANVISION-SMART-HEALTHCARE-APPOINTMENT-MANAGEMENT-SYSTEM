@@ -100,4 +100,10 @@ async function ensureSchema() {
   `);
 }
 
-module.exports = { pool, get, all, run, transaction, ensureSchema };
+// Explicit CommonJS assignments are statically detected by Vercel's Node loader.
+exports.pool = pool;
+exports.get = get;
+exports.all = all;
+exports.run = run;
+exports.transaction = transaction;
+exports.ensureSchema = ensureSchema;
